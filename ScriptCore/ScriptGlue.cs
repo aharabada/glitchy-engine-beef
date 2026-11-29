@@ -349,11 +349,14 @@ internal static unsafe partial class ScriptGlue
 
     internal static UUID CurrentEntityId => _currentEntityId.Value;
 
+    internal static IntPtr HistorySerializer { get; private set; }
+
     [UnmanagedCallersOnly]
-    public static void ShowEntityEditor(UUID entityId)
+    public static void ShowEntityEditor(UUID entityId, IntPtr historySerializer)
     {
         try
         {
+            HistorySerializer = historySerializer;
             _currentEntityId.Value = entityId;
             (Entity entity, Type type) = EntityScriptInstances[entityId];
             EntityEditor.ShowEntityEditor(entity);
@@ -365,6 +368,61 @@ internal static unsafe partial class ScriptGlue
         finally
         {
             _currentEntityId.Value = UUID.Zero;
+            HistorySerializer = IntPtr.Zero;
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    public static void EntityEditor_UndoHistorizedCommand(UUID entityId, IntPtr historySerializer, IntPtr serializedObject)
+    {
+        try
+        {
+            HistorySerializer = historySerializer;
+
+            Entity? entity = null;
+            if (entityId != UUID.Zero)
+            {
+                _currentEntityId.Value = entityId;
+                (entity, _) = EntityScriptInstances[entityId];
+            }
+
+            EntityEditor.UndoHistorizedCommand(entity, serializedObject);
+        }
+        catch (Exception e)
+        {
+            Log.Exception(e);
+        }
+        finally
+        {
+            _currentEntityId.Value = UUID.Zero;
+            HistorySerializer = IntPtr.Zero;
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    public static void EntityEditor_RedoHistorizedCommand(UUID entityId, IntPtr historySerializer, IntPtr serializedObject)
+    {
+        try
+        {
+            HistorySerializer = historySerializer;
+
+            Entity? entity = null;
+            if (entityId != UUID.Zero)
+            {
+                _currentEntityId.Value = entityId;
+                (entity, _) = EntityScriptInstances[entityId];
+            }
+
+            EntityEditor.RedoHistorizedCommand(entity, serializedObject);
+        }
+        catch (Exception e)
+        {
+            Log.Exception(e);
+        }
+        finally
+        {
+            _currentEntityId.Value = UUID.Zero;
+            HistorySerializer = IntPtr.Zero;
         }
     }
 

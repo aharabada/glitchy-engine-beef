@@ -37,6 +37,7 @@ namespace GlitchyEditor
 		private List<ClosableWindow> _windows = new .() ~ DeleteContainerAndItems!(_);
 
 		private append HistoryManager _historyManager = .();
+		private append ScriptInstanceSerializer _historySerializer = .();
 
 		public Scene CurrentScene
 		{
@@ -101,6 +102,9 @@ namespace GlitchyEditor
 		public static Editor Instance => s_Instance;
 
 		public HistoryManager HistoryManager => _historyManager;
+
+		/// Provides a serialization context into which script fields can be serialized for undo/redo commands.
+		public ScriptInstanceSerializer HistorySerializer => _historySerializer;
 
 		/// Creates a new editor for the given world
 		public this(Scene activeScene, Scene editorScene, EditorContentManager contentManager, AssetThumbnailManager thumbnailManager)

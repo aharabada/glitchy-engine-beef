@@ -1039,7 +1039,7 @@ namespace GlitchyEditor.EditWindows
 				ImGui.EndPopup();
 			}
 
-			ScriptEngine.ShowScriptEditor(entity, scriptComponent);
+			ScriptEngine.ShowScriptEditor(entity, scriptComponent, Editor.Instance.HistorySerializer);
 		}
 
 		private static void ShowLightComponentEditor(Entity entity, LightComponent* lightComponent)

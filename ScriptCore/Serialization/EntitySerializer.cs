@@ -11,8 +11,30 @@ namespace GlitchyEngine.Serialization;
 internal static class EntitySerializer
 {
     private static Dictionary<IntPtr, Dictionary<object, SerializedObject>> SerializationObjects = new(); 
-    private static Dictionary<IntPtr, Dictionary<UUID, DeserializationObject>> DeserializationObjects = new(); 
-    
+    private static Dictionary<IntPtr, Dictionary<UUID, DeserializationObject>> DeserializationObjects = new();
+
+    internal static Dictionary<object, SerializedObject> GetSerializationContextObjects(IntPtr engineSerializer)
+    {
+        if (SerializationObjects.TryGetValue(engineSerializer, out var serializationObjects))
+        {
+            return serializationObjects;
+        }
+
+        CreateSerializationContext(engineSerializer);
+        return SerializationObjects[engineSerializer];
+    }
+
+    internal static Dictionary<UUID, DeserializationObject> GetDeserializationContextObjects(IntPtr engineSerializer)
+    {
+        if (DeserializationObjects.TryGetValue(engineSerializer, out var serializationObjects))
+        {
+            return serializationObjects;
+        }
+
+        CreateSerializationContext(engineSerializer);
+        return DeserializationObjects[engineSerializer];
+    }
+
     internal static void CreateSerializationContext(IntPtr engineSerializer)
     {
         if (SerializationObjects.ContainsKey(engineSerializer))
@@ -50,7 +72,7 @@ internal static class EntitySerializer
 
     internal static void Serialize(Entity entity, IntPtr engineObject, IntPtr engineSerializer)
     {
-        SerializedObject obj = new SerializedObject(engineObject, false, UUID.Zero, SerializationObjects[engineSerializer]);
+        SerializedObject obj = new SerializedObject(engineObject, engineSerializer, false, UUID.Zero, SerializationObjects[engineSerializer]);
         obj.Serialize(entity);
     }
     
@@ -62,7 +84,7 @@ internal static class EntitySerializer
     
     internal static void SerializeStaticFields(Type type, IntPtr engineObject, IntPtr engineSerializer)
     {
-        SerializedObject obj = new SerializedObject(engineObject, true, UUID.Zero, SerializationObjects[engineSerializer]);
+        SerializedObject obj = new SerializedObject(engineObject, engineSerializer, true, UUID.Zero, SerializationObjects[engineSerializer]);
         obj.Serialize(type);
     }
 

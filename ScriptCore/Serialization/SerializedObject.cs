@@ -10,7 +10,8 @@ namespace GlitchyEngine.Serialization;
 
 public class SerializedObject
 {
-    private IntPtr _internalContext;
+    private IntPtr _engineSerializedObjectPtr;
+    private IntPtr _engineSerializerPtr;
 
     private UUID _id;
 
@@ -30,9 +31,10 @@ public class SerializedObject
 
     public bool IsStatic => _isStatic;
     
-    public SerializedObject(IntPtr internalContext, bool isStatic, UUID id, Dictionary<object, SerializedObject> serializedClasses)
+    public SerializedObject(IntPtr engineSerializedObjectPtr, IntPtr engineSerializerPtr, bool isStatic, UUID id, Dictionary<object, SerializedObject> serializedClasses)
     {
-        _internalContext = internalContext;
+        _engineSerializedObjectPtr = engineSerializedObjectPtr;
+        _engineSerializerPtr = engineSerializerPtr;
         _isStatic = isStatic;
         _id = id;
         _serializedClasses = serializedClasses;
@@ -45,9 +47,9 @@ public class SerializedObject
         if (_serializedClasses.TryGetValue(o, out context))
             return (context, false);
         
-        ScriptGlue.Serialization_CreateObject(_internalContext, false, o.GetType().ToString(), out IntPtr contextPtr, out UUID id);
+        ScriptGlue.Serialization_CreateObject(_engineSerializerPtr, false, o.GetType().ToString(), out IntPtr newEngineSerializedObjectPtr, out UUID id);
 
-        context = new SerializedObject(contextPtr, false, id, _serializedClasses);
+        context = new SerializedObject(newEngineSerializedObjectPtr, _engineSerializerPtr, false, id, _serializedClasses);
 
         _serializedClasses.Add(o, context);
 
@@ -95,14 +97,14 @@ public class SerializedObject
     {
         string completeFieldName = $"{_structScopeName}{fieldName}";
 
-        ScriptGlue.Serialization_SerializeField(_internalContext, serializationType, completeFieldName, value, fullTypeName);
+        ScriptGlue.Serialization_SerializeField(_engineSerializedObjectPtr, serializationType, completeFieldName, value, fullTypeName);
     }
     
     public void AddValueTypeField<T>(string fieldName, SerializationType serializationType, in T value, string? fullTypeName = null) where T : unmanaged
     {
         string completeFieldName = $"{_structScopeName}{fieldName}";
 
-        ScriptGlue.Serialization_SerializeValueType(_internalContext, serializationType, completeFieldName, value, fullTypeName);
+        ScriptGlue.Serialization_SerializeValueType(_engineSerializedObjectPtr, serializationType, completeFieldName, value, fullTypeName);
     }
 
     public void Serialize(Entity entity)

@@ -168,10 +168,6 @@ public class DeserializationObject
         public UUID UUID;
     }
 
-    public T? GetFieldValue<T>(string fieldName, SerializationType expectedType)
-    {
-        return (T?)GetFieldValue(fieldName, expectedType);
-    }
 
     public unsafe object? GetFieldValue(string fieldName, SerializationType expectedType)
     {
@@ -406,7 +402,10 @@ public class DeserializationObject
 
     public object? DeserializeList(string fieldName, Type fieldType, Type elementType)
     {
-        UUID id = (UUID)GetFieldValue(fieldName, SerializationType.ObjectReference)!;
+        Object? idObject = GetFieldValue(fieldName, SerializationType.ObjectReference);
+
+        if (idObject is not UUID id)
+            return NoValueDeserialized;
 
         if (id == UUID.Zero)
             return null;
@@ -421,8 +420,11 @@ public class DeserializationObject
 
         if (type == null || !type.IsAssignableTo(fieldType))
             return null;
-        
-        int count = deserializedObject.GetFieldValue<int>("Count", SerializationType.Int32);
+
+        Object? countObject = deserializedObject!.GetFieldValue("Count", SerializationType.Int32);
+
+        if (countObject is not int count)
+            return NoValueDeserialized;
 
         Array? array = null;
         IList? list = null;
@@ -576,7 +578,10 @@ public class DeserializationObject
         }
         else
         {
-            UUID id = (UUID)GetFieldValue(fieldName, SerializationType.ObjectReference)!;
+            Object? idObject = GetFieldValue(fieldName, SerializationType.ObjectReference);
+
+            if (idObject is not UUID id)
+                return NoValueDeserialized;
 
             if (id == UUID.Zero)
                 return null;

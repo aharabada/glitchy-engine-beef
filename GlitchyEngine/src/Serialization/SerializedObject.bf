@@ -665,4 +665,10 @@ class SerializedObject
 
 		return .Ok(object);
 	}
+
+	public override void ToString(String strBuffer)
+	{
+		let writer = scope BonWriter(strBuffer, true);
+		Serialize.Value(writer, this);
+	}
 }

@@ -523,11 +523,11 @@ static class ScriptEngine
 	}
 
 	// TODO: Wrap like the other classes
-	public static void ShowScriptEditor(Entity entity, ScriptComponent* scriptComponent)
+	public static void ShowScriptEditor(Entity entity, ScriptComponent* scriptComponent, ScriptInstanceSerializer historySerializer)
 	{
 		if (scriptComponent.Instance == null)
 			return;
-		
-		Classes.EntityEditor.ShowEntityEditor(scriptComponent.Instance, entity.UUID);
+
+		Classes.EntityEditor.ShowEntityEditor(entity.UUID, historySerializer);
 	}
 }

@@ -73,7 +73,10 @@ public static class DictionarySerializer
     /// <returns></returns>
     public static object? Deserialize(DeserializationObject container, string fieldName, Type fieldType)
     {
-        UUID id = container.GetFieldValue<UUID>(fieldName, SerializationType.ObjectReference);
+        Object? idObject = container.GetFieldValue(fieldName, SerializationType.ObjectReference);
+
+        if (idObject is not UUID id)
+            return DeserializationObject.NoValueDeserialized;
 
         if (id == UUID.Zero)
             return null;
@@ -89,8 +92,11 @@ public static class DictionarySerializer
         Type keyType = fieldType.GetGenericArguments()[0];
         Type valueType = fieldType.GetGenericArguments()[1];
 
-        int count = deserializedObject!.GetFieldValue<int>("Count", SerializationType.Int32);
-        
+        Object? countObject = deserializedObject!.GetFieldValue("Count", SerializationType.Int32);
+
+        if (countObject is not int count)
+            return DeserializationObject.NoValueDeserialized;
+
         // Create instance, pass in capacity
         object? instance = ActivatorExtension.CreateInstanceSafe(type, count);
         

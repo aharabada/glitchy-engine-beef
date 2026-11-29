@@ -1503,15 +1503,15 @@ static class ScriptGlue
 	}
 	
 	[RegisterCall, CallingConvention(.Cdecl)]
-	static void Serialization_CreateObject(void* currentContext, bool isStatic, StringView typeName, out void* newContext, out UUID newId)
+	static void Serialization_CreateObject(void* currentSerializer, bool isStatic, StringView typeName, out void* newContext, out UUID newId)
 	{
 		Debug.Profiler.ProfileFunction!();
 
-		SerializedObject context = Internal.UnsafeCastToObject(currentContext) as SerializedObject;
+		ScriptInstanceSerializer serializer = Internal.UnsafeCastToObject(currentSerializer) as ScriptInstanceSerializer;
 
-		Log.EngineLogger.AssertDebug(context != null);
+		Log.EngineLogger.AssertDebug(serializer != null);
 		
-		SerializedObject newObject = new SerializedObject(context.Serializer, isStatic, typeName);
+		SerializedObject newObject = new SerializedObject(serializer, isStatic, typeName);
 
 		newContext = Internal.UnsafeCastToPtr(newObject);
 		newId = newObject.Id;

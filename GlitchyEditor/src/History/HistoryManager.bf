@@ -12,11 +12,17 @@ class HistoryManager
 	/// Adds the given command to the history and executes it.
 	public void Do(IHistorizableCommand command)
 	{
+		Historize(command);
+
+		command.Do();
+	}
+	
+	/// Adds the given command to the history WITHOUT executing it.
+	public void Historize(IHistorizableCommand command)
+	{
 		_redoHistory.ClearAndDeleteItems();
 
 		_undoHistory.Add(command);
-
-		command.Do();
 	}
 
 	public bool CanUndo => !_undoHistory.IsEmpty;

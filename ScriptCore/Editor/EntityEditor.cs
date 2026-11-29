@@ -3,7 +3,9 @@ using GlitchyEngine.Extensions;
 using GlitchyEngine.Graphics;
 using GlitchyEngine.Math;
 using GlitchyEngine.Math.Attributes;
+using GlitchyEngine.Serialization;
 using ImGuiNET;
+using Microsoft.VisualBasic.FileIO;
 using System;
 using System.Buffers;
 using System.Collections;
@@ -24,6 +26,17 @@ namespace GlitchyEngine.Editor;
 
 class DidNotChange
 {
+}
+
+class Changed
+{
+    public Object? NewValue;
+    public bool Handled;
+
+    public Changed(Object? newValue)
+    {
+        NewValue = newValue;
+    }
 }
 
 internal class EntityEditor
@@ -599,14 +612,16 @@ internal class EntityEditor
         return newValue;
     }
 
-    public static object? ShowFieldEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes = null)
+    public static object? ShowFieldEditor(object? reference, Type fieldType, string fieldName, string? prettyFieldName = null, IEnumerable<Attribute>? attributes = null)
     {
+        prettyFieldName ??= fieldName;
+
         ReadonlyAttribute? readonlyAttribute = GetAttribute<ReadonlyAttribute>(attributes);
         
         ImGui.BeginDisabled(readonlyAttribute != null);
 
         object? newValue = DidNotChange;
-        
+
         BeginNewRow();
 
         if (TryShowCustomEditor(reference, fieldType, fieldName, out newValue))
@@ -679,7 +694,7 @@ internal class EntityEditor
             }
             else
             {
-                newValue = ShowObjectEditor(reference, fieldType, fieldName, attributes);
+                newValue = ShowObjectEditor(reference, fieldType, fieldName, prettyFieldName, attributes);
             }
         }
         else if (fieldType.IsSubclassOf(typeof(Entity)) || fieldType == typeof(Entity))
@@ -700,7 +715,7 @@ internal class EntityEditor
         }
         else
         {
-            newValue = ShowObjectEditor(reference, fieldType, fieldName, attributes);
+            newValue = ShowObjectEditor(reference, fieldType, fieldName, prettyFieldName, attributes);
         }
 
         ImGui.EndDisabled();
@@ -823,8 +838,10 @@ internal class EntityEditor
         return newValue;
     }
 
-    private static object? ShowObjectEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
+    private static object? ShowObjectEditor(object? reference, Type fieldType, string fieldName, string prettyFieldName, IEnumerable<Attribute>? attributes)
     {
+        _scopeStack.PushScope(fieldName);
+
         object? newValue = DidNotChange;
         
         //ReadonlyAttribute? readonlyAttribute = GetAttribute<ReadonlyAttribute>(attributes);
@@ -837,7 +854,7 @@ internal class EntityEditor
         if (reference == null)
             ImGui.SetNextItemOpen(false);
 
-        bool open = ImGui.TreeNodeEx(fieldName, ImGuiTreeNodeFlags.AllowOverlap | ImGuiTreeNodeFlags.SpanAllColumns);
+        bool open = ImGui.TreeNodeEx(prettyFieldName, ImGuiTreeNodeFlags.AllowOverlap | ImGuiTreeNodeFlags.SpanAllColumns);
         
         ImGui.EndDisabled();
 
@@ -862,10 +879,6 @@ internal class EntityEditor
                 }
             }
         }
-        else
-        {
-            newValue = reference;
-        }
         
         if (open)
         {
@@ -873,10 +886,19 @@ internal class EntityEditor
 
             Debug.Assert(reference != null);
 
-            ShowEditor(reference!.GetType(), reference);
+            bool changed = ShowEditor(reference!.GetType(), reference);
+
+            if (fieldType.IsValueType && changed)
+            {
+                // ChangedEvent would have beef fired in ShowEditor
+                // But we still need to pass it on, so that the actual struct gets replaced in the parent
+                newValue = new Changed(reference){Handled = true};
+            }
 
             ImGui.TreePop();
         }
+
+        _scopeStack.PopScope();
 
         return newValue;
     }
@@ -1134,10 +1156,14 @@ internal class EntityEditor
         return newValue;
     }
 
-    private static void ShowEditor(Type type, object? reference)
+    private static StructScopeStack _scopeStack = new();
+
+    private static bool ShowEditor(Type type, object? reference)
     {
         int i = 0;
-        
+
+        bool changed = false;
+
         // Iterate all fields
         //foreach (FieldInfo field in type.GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public))
         foreach (MemberInfo member in type.GetMembers(BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance))
@@ -1148,7 +1174,7 @@ internal class EntityEditor
             switch (member)
             {
                 case FieldInfo field:
-                    ShowField(field, reference);
+                    changed |= ShowField(field, reference);
                     break;
                 case MethodInfo method:
                     ShowButton(method, reference);
@@ -1159,7 +1185,6 @@ internal class EntityEditor
         }
 
         bool showedHeader = false;
-        
         foreach (FieldInfo field in type.GetFields(BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static))
         {
             if (!showedHeader)
@@ -1177,7 +1202,7 @@ internal class EntityEditor
             i++;
             ImGui.PushID(i);
 
-            ShowField(field, null);
+            changed |= ShowField(field, null);
             
             ImGui.PopID();
         }
@@ -1186,12 +1211,14 @@ internal class EntityEditor
         {
             ImGui.TreePop();
         }
+
+        return changed;
     }
 
-    private static void ShowField(FieldInfo field, object? reference)
+    private static bool ShowField(FieldInfo field, object? reference)
     {
         if (!ShowFieldInEditor(field))
-            return;
+            return false;
         
         object value = field.GetValue(reference);
 
@@ -1210,13 +1237,108 @@ internal class EntityEditor
             prettyName = field.Name.ToPrettyName();
         }
 
-        object? newValue = ShowFieldEditor(value, value?.GetType() ?? field.FieldType, prettyName, attributes);
+        object? newValue = ShowFieldEditor(value, value?.GetType() ?? field.FieldType, field.Name, prettyName, attributes);
 
-        if (newValue != DidNotChange)
+        if (newValue is Changed changedValue)
         {
-            // Reference was changed inside Field Editor -> write back to field (only necessary for value types)
-            field.SetValue(reference, newValue);
+            if (!changedValue.Handled)
+            {
+                CreateUndoCommand(field, value, changedValue.NewValue);
+            }
+            field.SetValue(reference, changedValue.NewValue);
+            return true;
         }
+        else if (newValue != DidNotChange)
+        {
+            CreateUndoCommand(field, value, newValue);
+            field.SetValue(reference, newValue);
+            return true;
+        }
+        
+        return false;
+    }
+
+    private const string OldValueScopeName = "OLD_VALUE";
+    private const string NewValueScopeName = "NEW_VALUE";
+    private const string TypeNameField = "TYPE_NAME";
+
+    private static void CreateUndoCommand(FieldInfo field, object? oldValue, object? newValue)
+    {
+        ScriptGlue.Serialization_CreateObject(ScriptGlue.HistorySerializer, false, "UndoCommand", out IntPtr newEngineSerializedObjectPtr, out UUID id);
+
+        SerializedObject serializedObject = new SerializedObject(newEngineSerializedObjectPtr, ScriptGlue.HistorySerializer, field.IsStatic, id, EntitySerializer.GetSerializationContextObjects(ScriptGlue.HistorySerializer));
+
+        string currentScope = _scopeStack.CurrentScopeName;
+
+        if (currentScope.EndsWith('.'))
+        {
+            currentScope = currentScope[..^1];
+        }
+
+        if (field.IsStatic)
+        {
+            Debug.Assert(field.ReflectedType != null);
+            serializedObject.AddField(TypeNameField, SerializationType.String, field.ReflectedType.ToString());
+        }
+
+        static void WriteValue(SerializedObject serializedObject, string currentScope, string historyScopeName, FieldInfo field, object? value)
+        {
+            serializedObject.PushScope(historyScopeName);
+            {
+                if (!string.IsNullOrEmpty(currentScope))
+                    serializedObject.PushScope(currentScope);
+
+                serializedObject.SerializeField(field.Name, value, value?.GetType() ?? field.FieldType);
+
+                if (!string.IsNullOrEmpty(currentScope))
+                    serializedObject.PopScope();
+            }
+            serializedObject.PopScope();
+        }
+
+        WriteValue(serializedObject, currentScope, OldValueScopeName, field, oldValue);
+        WriteValue(serializedObject, currentScope, NewValueScopeName, field, newValue);
+
+        // TODO: We could maybe make this more typesafe by allowing the engine to specify Stub-Types. e. g. a struct that contains an IntPtr
+        ScriptGlue.Editor_CreateUndoEvent(field.IsStatic ? UUID.Zero : ScriptGlue.CurrentEntityId, newEngineSerializedObjectPtr);
+    }
+
+    internal static void UndoHistorizedCommand(Entity? entity, IntPtr engineSerializedObject)
+    {
+        ApplyHistorizedCommand(entity, engineSerializedObject, OldValueScopeName);
+    }
+
+    internal static void RedoHistorizedCommand(Entity? entity, IntPtr engineSerializedObject)
+    {
+        ApplyHistorizedCommand(entity, engineSerializedObject, NewValueScopeName);
+    }
+
+    private static void ApplyHistorizedCommand(Entity? entity, IntPtr engineSerializedObject, string scopeName)
+    {
+        DeserializationObject deserObject = new DeserializationObject(engineSerializedObject, entity == null, entity?.UUID ?? UUID.Zero, EntitySerializer.GetDeserializationContextObjects(ScriptGlue.HistorySerializer));
+
+        Type? targetType = null;
+
+        if (entity == null)
+        {
+            string? typeName = (string?)deserObject.GetFieldValue(TypeNameField, SerializationType.String);
+            Debug.Assert(typeName != null);
+            targetType = TypeExtension.FindType(typeName);
+            Debug.Assert(targetType != null);
+        }
+
+        deserObject.PushScope(scopeName);
+
+        if (entity == null)
+        {
+            deserObject.Deserialize(targetType!);
+        }
+        else
+        {
+            deserObject.Deserialize(entity);
+        }
+
+        deserObject.PopScope();
     }
 
     private static void ShowButton(MethodInfo method, object? reference)

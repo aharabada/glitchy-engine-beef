@@ -40,7 +40,7 @@ internal static class EngineErrors
         switch (result)
         {
             case EngineResult.Error:
-                throw new EngineException(engineMessage ?? $"Unspecified engine excepiton in {callerName}");
+                throw new EngineException(engineMessage ?? $"Unspecified engine exception in {callerName}");
             case EngineResult.NotImplemented:
                 throw new NotImplementedException(engineMessage ?? $"Function {callerName} is not implemented in the engine.");
             case EngineResult.ArgumentError:
@@ -52,7 +52,7 @@ internal static class EngineErrors
             case EngineResult.AssetNotFound:
                 throw new AssetNotFoundException(engineMessage);
             default:
-                throw new EngineException(engineMessage ?? $"Unknown engine excepiton in {callerName}");
+                throw new EngineException(engineMessage ?? $"Unknown engine exception in {callerName}");
         }
     }
 }
