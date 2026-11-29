@@ -112,4 +112,6 @@ public struct ColorHSV
 
         return new ColorHSV(h, s, v);
     }
+
+    public override string ToString() => $"{{H: {H}, S: {S}, V: {V}}}";
 }

@@ -201,4 +201,6 @@ public struct ColorRGB
     /// Converts a Color from linear color space to sRGB color space.
     /// </summary>
     public static ColorRGB LinearToSRGB(ColorRGB linear) => new ColorRGB(pow(linear.R, ColorRGBA.LinToSRGB), pow(linear.G, ColorRGBA.LinToSRGB), pow(linear.B, ColorRGBA.LinToSRGB));
+
+    public override string ToString() => $"{{R: {R}, G: {G}, B: {B}}}";
 }

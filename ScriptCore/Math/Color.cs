@@ -195,4 +195,6 @@ public struct Color
     
     public static explicit operator ColorRGBA(Color color) => new ColorRGBA(color.R / 255.0f, color.G / 255.0f, color.B / 255.0f, color.A / 255.0f);
     public static explicit operator Color(ColorRGBA color) => new Color((byte)(color.R * 255.0f), (byte)(color.G * 255.0f), (byte)(color.B * 255.0f), (byte)(color.A * 255.0f));
+
+    public override string ToString() => $"{{R: {R}, G: {G}, B: {B}, A: {A}}}";
 }
