@@ -32,6 +32,7 @@ class Changed
 {
     public Object? NewValue;
     public bool Handled;
+    public bool EditEnded;
 
     public Changed(Object? newValue)
     {
@@ -201,6 +202,8 @@ internal class EntityEditor
         if (reference is not decimal value)
             return DidNotChange;
 
+        object newValue = DidNotChange;
+
         string stringValue = value.ToString(CultureInfo.InvariantCulture);
 
         byte[] bytes = new byte[30 * 4];
@@ -211,19 +214,29 @@ internal class EntityEditor
         
         string fieldId = StartNewProperty(fieldName, attributes);
 
-        if (ImGui.InputText(fieldId, bytes, (uint)bytes.Length, ImGuiInputTextFlags.EnterReturnsTrue | ImGuiInputTextFlags.CharsDecimal))
+        if (ImGui.InputText(fieldId, bytes, (uint)bytes.Length, ImGuiInputTextFlags.CharsDecimal))
         {
             string text = Encoding.UTF8.GetString(bytes);
 
-            if (decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal newValue))
+            if (decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal newDecimalValue))
             {
-                ImGui.PopID();
-                return newValue;
+                newValue = newDecimalValue;
             }
         }
+
         ImGui.PopID();
 
-        return DidNotChange;
+        if (newValue != DidNotChange)
+        {
+            newValue = new Changed(newValue) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+        }
+        else if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+            newValue = new Changed(value) { EditEnded = true };
+        }
+
+        return newValue;
     }
 
     private static object ShowPrimitiveEditor(object reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
@@ -329,6 +342,16 @@ internal class EntityEditor
                 {
                     newValue = value;
                 }
+            }
+
+            if (newValue != DidNotChange)
+            {
+                newValue = new Changed(newValue) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+            }
+            else if (ImGui.IsItemDeactivatedAfterEdit())
+            {
+                // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+                newValue = new Changed(value) { EditEnded = true };
             }
         }
 
@@ -502,18 +525,20 @@ internal class EntityEditor
                 {
                     var dataSpan = new ReadOnlySpan<byte>(buffer, 8);
 
+                    char decodedChar = (char)reference;
+
                     if (dataSpan[0] == '\\' && dataSpan[1] == 'u')
                     {
                         // Decode unicode escape sequence \uXXXX
                         string hex = Encoding.UTF8.GetString(dataSpan[2..]);
                         if (int.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int codePoint))
                         {
-                            newValue = (char)codePoint;
+                            decodedChar = (char)codePoint;
                         }
                     }
                     else if (dataSpan[0] == '\\' && dataSpan[1] != '\0')
                     {
-                        newValue = (char)dataSpan[1] switch
+                        decodedChar = (char)dataSpan[1] switch
                         {
                             'a' => '\a',
                             'b' => '\b',
@@ -530,7 +555,19 @@ internal class EntityEditor
                         // Only decode first codepoint
                         Encoding.UTF8.GetChars(buffer, 4, value, 4);
 
-                        newValue = value[0];
+                        decodedChar = value[0];
+                    }
+
+                    // When entering a char using \u... the textbox always return true (because char obviously stores the actual char)
+                    // So we check against the old value
+                    if (decodedChar != (char)reference)
+                    {
+                        newValue = new Changed(decodedChar) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+                    }
+                    else if (ImGui.IsItemDeactivatedAfterEdit())
+                    {
+                        // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+                        newValue = new Changed(decodedChar) { EditEnded = true };
                     }
                 }
 
@@ -662,6 +699,12 @@ internal class EntityEditor
                     value.H *= 360.0f;
                     newValue = value;
                 }
+
+                if (newValue != DidNotChange || ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+                    newValue = new Changed(newValue != DidNotChange ? newValue : value) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+                }
             }
             else if (fieldType == typeof(ColorRGB))
             {
@@ -670,6 +713,12 @@ internal class EntityEditor
                 ColorRGB value = (ColorRGB)reference!;
                 if (ImGui.ColorEdit3(fieldId, ref Unsafe.As<ColorRGB, Vector3>(ref value), ImGuiColorEditFlags.Float))
                     newValue = value;
+
+                if (newValue != DidNotChange || ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+                    newValue = new Changed(newValue != DidNotChange ? newValue : value) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+                }
             }
             else if (fieldType == typeof(ColorRGBA))
             {
@@ -678,6 +727,12 @@ internal class EntityEditor
                 ColorRGBA value = (ColorRGBA)reference!;
                 if (ImGui.ColorEdit4(fieldId, ref Unsafe.As<ColorRGBA, Vector4>(ref value), ImGuiColorEditFlags.Float))
                     newValue = value;
+
+                if (newValue != DidNotChange || ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+                    newValue = new Changed(newValue != DidNotChange ? newValue : value) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+                }
             }
             else if (fieldType == typeof(Color))
             {
@@ -687,6 +742,12 @@ internal class EntityEditor
                 ColorRGBA color = (ColorRGBA)value;
                 if (ImGui.ColorEdit4(fieldId, ref Unsafe.As<ColorRGBA, Vector4>(ref color)))
                     newValue = (Color)color;
+
+                if (newValue != DidNotChange || ImGui.IsItemDeactivatedAfterEdit())
+                {
+                    // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+                    newValue = new Changed(newValue != DidNotChange ? newValue : value) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+                }
             }
             else if (fieldType.TryGetCustomAttribute(out VectorAttribute vectorAttribute))
             {
@@ -749,8 +810,11 @@ internal class EntityEditor
                 if (ImGuiExtension.Checkbox4(fieldId, ref value))
                     newValue = value;
             }
+
+            // Make sure to exit early for bools, because they aren't "draggable" and thus their events shouldn't merge
+            return newValue;
         }
-        else if (vectorAttribute.Type == typeof(int))
+        if (vectorAttribute.Type == typeof(int))
         {
             if (vectorAttribute.ComponentCount == 2)
             {
@@ -833,6 +897,16 @@ internal class EntityEditor
                 if (ImGuiExtension.DragDouble4(fieldId, ref value))
                     newValue = value;
             }
+        }
+
+        if (newValue != DidNotChange)
+        {
+            newValue = new Changed(newValue) {EditEnded = ImGui.IsItemDeactivatedAfterEdit()};
+        }
+        else if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+            newValue = new Changed(reference) { EditEnded = true };
         }
 
         return newValue;
@@ -1149,8 +1223,19 @@ internal class EntityEditor
         }
         else
         {
-            if (ImGui.InputText(fieldId, ref value, 1000, ImGuiInputTextFlags.EnterReturnsTrue))
+            if (ImGui.InputText(fieldId, ref value, 1000))
                 newValue = value;
+        }
+
+        if (newValue != DidNotChange)
+        {
+            // We always send an "annotated" Value so we can know if it is a change that can be merged
+            newValue = new Changed(newValue) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+        }
+        else if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
+            newValue = new Changed(value) { EditEnded = true };
         }
 
         return newValue;
@@ -1243,15 +1328,23 @@ internal class EntityEditor
         {
             if (!changedValue.Handled)
             {
-                CreateUndoCommand(field, value, changedValue.NewValue);
+                CreateUndoCommand(field, value, changedValue.NewValue, true);
+
+                if (changedValue.EditEnded)
+                {
+                    _lastEngineSerializedObjectId = UUID.Zero;
+                    _lastEngineSerializedObjectPtr = IntPtr.Zero;
+                }
             }
             field.SetValue(reference, changedValue.NewValue);
             return true;
         }
         else if (newValue != DidNotChange)
         {
-            CreateUndoCommand(field, value, newValue);
+            CreateUndoCommand(field, value, newValue, false);
             field.SetValue(reference, newValue);
+            _lastEngineSerializedObjectId = UUID.Zero;
+            _lastEngineSerializedObjectPtr = IntPtr.Zero;
             return true;
         }
         
@@ -1262,9 +1355,25 @@ internal class EntityEditor
     private const string NewValueScopeName = "NEW_VALUE";
     private const string TypeNameField = "TYPE_NAME";
 
-    private static void CreateUndoCommand(FieldInfo field, object? oldValue, object? newValue)
+    private static IntPtr _lastEngineSerializedObjectPtr = IntPtr.Zero;
+    private static UUID _lastEngineSerializedObjectId = UUID.Zero;
+
+    private static void CreateUndoCommand(FieldInfo field, object? oldValue, object? newValue, bool tryMerge)
     {
-        ScriptGlue.Serialization_CreateObject(ScriptGlue.HistorySerializer, false, "UndoCommand", out IntPtr newEngineSerializedObjectPtr, out UUID id);
+        IntPtr newEngineSerializedObjectPtr;
+        UUID id;
+        
+        if (_lastEngineSerializedObjectPtr == IntPtr.Zero || !tryMerge)
+        {
+            ScriptGlue.Serialization_CreateObject(ScriptGlue.HistorySerializer, false, "UndoCommand",
+                out newEngineSerializedObjectPtr, out id);
+        }
+        else
+        {
+            newEngineSerializedObjectPtr = _lastEngineSerializedObjectPtr;
+            id = _lastEngineSerializedObjectId;
+        }
+            
 
         SerializedObject serializedObject = new SerializedObject(newEngineSerializedObjectPtr, ScriptGlue.HistorySerializer, field.IsStatic, id, EntitySerializer.GetSerializationContextObjects(ScriptGlue.HistorySerializer));
 
@@ -1296,11 +1405,25 @@ internal class EntityEditor
             serializedObject.PopScope();
         }
 
-        WriteValue(serializedObject, currentScope, OldValueScopeName, field, oldValue);
+        // Only write the old value if we create a new undo-command.
+        if (!tryMerge || _lastEngineSerializedObjectPtr == IntPtr.Zero)
+        {
+            WriteValue(serializedObject, currentScope, OldValueScopeName, field, oldValue);
+        }
+
         WriteValue(serializedObject, currentScope, NewValueScopeName, field, newValue);
 
-        // TODO: We could maybe make this more typesafe by allowing the engine to specify Stub-Types. e. g. a struct that contains an IntPtr
-        ScriptGlue.Editor_CreateUndoEvent(field.IsStatic ? UUID.Zero : ScriptGlue.CurrentEntityId, newEngineSerializedObjectPtr);
+        if (!tryMerge || _lastEngineSerializedObjectPtr == IntPtr.Zero)
+        {
+            // TODO: We could maybe make this more typesafe by allowing the engine to specify Stub-Types. e. g. a struct that contains an IntPtr
+            ScriptGlue.Editor_CreateUndoEvent(field.IsStatic ? UUID.Zero : ScriptGlue.CurrentEntityId, newEngineSerializedObjectPtr);
+        }
+
+        if (tryMerge)
+        {
+            _lastEngineSerializedObjectId = id;
+            _lastEngineSerializedObjectPtr = newEngineSerializedObjectPtr;
+        }
     }
 
     internal static void UndoHistorizedCommand(Entity? entity, IntPtr engineSerializedObject)

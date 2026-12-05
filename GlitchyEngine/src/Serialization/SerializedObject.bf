@@ -4,7 +4,6 @@ using System;
 using System.Collections;
 using Bon.Integrated;
 using Bon;
-using System.Reflection;
 using GlitchyEngine.Debug;
 using GlitchyEngine.Collections;
 
@@ -91,16 +90,47 @@ class SerializedObject
 
 	private void AddField(StringView fieldName, SerializationType fieldType, FieldData data)
 	{
-		ListStringView view = _betterOwnedStrings.Add(fieldName);
-		//String nameCopy = new String(fieldName);
-		//_ownedString.Add(nameCopy);
-		
-		Fields.Add(view, (fieldType, data));
+		if (Fields.TryGetRefAlt(fieldName, let matchKey, var value))
+		{
+			*value = (fieldType, data);
+		}
+		else
+		{
+			ListStringView view = _betterOwnedStrings.Add(fieldName);
+			Fields.Add(view, (fieldType, data));
+		}
 	}
 
-	public void AddField(StringView name, SerializationType primitiveType, void* value, StringView fullTypeName)
+	public void AddField(StringView fieldName, SerializationType primitiveType, void* value, StringView fullTypeName)
 	{
 		Profiler.ProfileFunction!();
+		
+		if (Fields.TryGetRefAlt(fieldName, let matchKey, var oldEntry))
+		{
+			switch (oldEntry.PrimitiveType)
+			{
+			case .String, .Enum:
+				Profiler.ProfileScope!("Release String/Enum");
+
+				// TODO: Don't always clear
+				//if (*(StringView*)value != oldValue.ListStringView)
+				//{
+					_betterOwnedStrings.Remove(oldEntry.Data.ListStringView);
+					oldEntry.Data.ListStringView = .();
+				//}
+			case .EngineObjectReference:
+				Profiler.ProfileScope!("Release EngineObject");
+
+				// TODO: Don't always clear
+				//if (fullTypeName != oldValue.ListEngineObject.FullTypeName)
+				//{
+					_betterOwnedStrings.Remove(oldEntry.Data.ListEngineObject.FullTypeName);
+					oldEntry.Data.ListEngineObject = default;
+				//}
+			default:
+				// No cleanup necessary
+			}
+		}
 
 		FieldData data = .();
 
@@ -136,7 +166,7 @@ class SerializedObject
 			SetDataSimple(primitiveType, value, ref data);
 		}
 
-		AddField(name, primitiveType, data);
+		AddField(fieldName, primitiveType, data);
 	}
 
 	/*private void ConvertType(SerializationType fieldType, in FieldData fieldData, SerializationType expectedType, uint8* target)
@@ -280,7 +310,6 @@ class SerializedObject
 					#unwarn
 					StringView dataView = (StringView)field.Data.ListStringView;
 					Serialize.Value(writer, ValueView(typeof(StringView), &dataView), environment);
-
 				case .Int8:
 					writer.Type("int8");
 					Serialize.Value(writer, GetFieldDataAs<int8>(field.Data), environment);
@@ -335,12 +364,6 @@ class SerializedObject
 				}
 			}
 		}
-
-
-
-		//AssetHandle.[Friend]AssetSerialize(writer, ValueView(typeof(AssetHandle), &handle), environment, state);
-
-	    //writer.String(identifier);
 	}
 
 	private static Result<StringView> NestedIdentifier(BonReader reader)
