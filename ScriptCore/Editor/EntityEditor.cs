@@ -1,21 +1,22 @@
-﻿using GlitchyEngine.Core;
-using GlitchyEngine.Extensions;
-using GlitchyEngine.Graphics;
-using GlitchyEngine.Math;
-using GlitchyEngine.Math.Attributes;
-using GlitchyEngine.Serialization;
-using ImGuiNET;
-using System;
+﻿using System;
 using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using GlitchyEngine.Core;
+using GlitchyEngine.Extensions;
+using GlitchyEngine.Graphics;
+using GlitchyEngine.Math;
+using GlitchyEngine.Math.Attributes;
+using GlitchyEngine.Serialization;
+using ImGuiNET;
 using Component = GlitchyEngine.Core.Component;
 
 namespace GlitchyEngine.Editor;
@@ -36,11 +37,11 @@ public union ValueUpdate(Unchanged, Changed)
     }
 }
 
-internal class EntityEditor
+internal static class EntityEditor
 {
     private delegate ValueUpdate ShowCustomEditorMethod(object? reference, Type fieldType, string fieldName);
 
-    private static Dictionary<Type, ShowCustomEditorMethod> _customEditors = new();
+    private static readonly Dictionary<Type, ShowCustomEditorMethod> CustomEditors = new();
 
     static EntityEditor()
     {
@@ -50,7 +51,7 @@ internal class EntityEditor
             {
                 MethodInfo? showEditorMethod = type.GetMethod("ShowEditor", BindingFlags.Static | BindingFlags.Public,
                     null,
-                    new []{ typeof(object), typeof(Type), typeof(string) }, null);
+                    [typeof(object), typeof(Type), typeof(string)], null);
 
                 if (showEditorMethod == null)
                 {
@@ -60,25 +61,25 @@ internal class EntityEditor
                 {
                     ShowCustomEditorMethod method = showEditorMethod.GetDelegate<ShowCustomEditorMethod>();
 
-                    _customEditors.Add(attribute.Type, method);
+                    CustomEditors.Add(attribute.Type, method);
                 }
             }
         }
     }
-    
+
+    public static bool StartNewPropertyNewRow = true;
+
     public static void BeginNewRow()
     {
-        if (!StartNewProperty_NewRow)
+        if (!StartNewPropertyNewRow)
         {
-            StartNewProperty_NewRow = true;
+            StartNewPropertyNewRow = true;
             return;
         }
 
         ImGui.TableNextRow();
         ImGui.TableSetColumnIndex(0);
     }
-
-    public static bool StartNewProperty_NewRow = true;
 
     /// <summary>
     /// Starts a new property by creating a new table row, writing the name in the first column and entering the second column.
@@ -122,13 +123,13 @@ internal class EntityEditor
             // Try to match the concrete type first (e.g. Foo -> Foo and Foo<Bar> -> List<Bar>)
             // Note: Foo<Bar> wont match a serializer for Foo<>
 
-            if (_customEditors.TryGetValue(fieldType, out ShowCustomEditorMethod customEditorMethod))
+            if (CustomEditors.TryGetValue(fieldType, out ShowCustomEditorMethod customEditorMethod))
             {
                 editedValue = customEditorMethod(reference, fieldType, fieldName);
                 return true;
             }
             
-            if (fieldType.IsGenericType && _customEditors.TryGetValue(fieldType.GetGenericTypeDefinition(), out customEditorMethod))
+            if (fieldType.IsGenericType && CustomEditors.TryGetValue(fieldType.GetGenericTypeDefinition(), out customEditorMethod))
             {
                 editedValue = customEditorMethod(reference, fieldType, fieldName);
                 return true;
@@ -160,17 +161,15 @@ internal class EntityEditor
         return false;
     }
 
-    public static bool ShowButtonInEditor(MethodInfo methodInfo)
+    public static bool ShowButtonInEditor([NotNullWhen(true)] ShowButtonAttribute? showButtonAttribute)
     {
-        var showButton = methodInfo.GetCustomAttribute<ShowButtonAttribute>();
-
-        if (showButton == null)
+        if (showButtonAttribute == null)
             return false;
 
-        if (Application.IsInEditMode && !showButton.Visibility.HasFlag(ButtonVisibility.InEditMode))
+        if (Application.IsInEditMode && !showButtonAttribute.Visibility.HasFlag(ButtonVisibility.InEditMode))
             return false;
         
-        if (Application.IsInPlayMode && !showButton.Visibility.HasFlag(ButtonVisibility.InPlayMode))
+        if (Application.IsInPlayMode && !showButtonAttribute.Visibility.HasFlag(ButtonVisibility.InPlayMode))
             return false;
 
         return true;
@@ -217,7 +216,7 @@ internal class EntityEditor
 
             if (decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal newDecimalValue))
             {
-                newValue = new Changed(newDecimalValue, false, false);
+                newValue = new Changed(newDecimalValue, false);
             }
         }
 
@@ -292,30 +291,22 @@ internal class EntityEditor
                 }
             }
 
-            var value = (T)reference!;
+            var value = (T)reference;
 
-            if (format == null)
+            if (format == null && value is float or double or Half)
             {
-                if (value is float || value is double || value is Half)
-                    format = "0.#####";
-                else
-                    format = null;
+                format = "0.#####";
             }
 
-            if (format?.StartsWith("%") == false)
+            if (format?.StartsWith('%') == false)
             {
-                if (value is float f)
+                format = value switch
                 {
-                    format = f.ToString(format);
-                }
-                else if (value is double d)
-                {
-                    format = d.ToString(format);
-                }
-                else if (value is Half h)
-                {
-                    format = h.ToString(format);
-                }
+                    float f => f.ToString(format, CultureInfo.InvariantCulture),
+                    double d => d.ToString(format, CultureInfo.InvariantCulture),
+                    Half h => h.ToString(format, CultureInfo.InvariantCulture),
+                    _ => format
+                };
             }
 
             if (range?.Slider == true)
@@ -338,7 +329,7 @@ internal class EntityEditor
 
         if (fieldType == typeof(bool))
         {
-            bool value = (bool)reference!;
+            bool value = (bool)reference;
             if (ImGui.Checkbox(fieldId, ref value))
                 newValue = new Changed(value);
         }
@@ -347,7 +338,7 @@ internal class EntityEditor
             unsafe
             {
                 char* value = stackalloc char[4];
-                switch((char)reference!)
+                switch((char)reference)
                 {
                     case '\a':
                         value[0] = '\\';
@@ -381,7 +372,7 @@ internal class EntityEditor
                         value[0] = (char)reference;
                         value[1] = '\0';
                         break;
-                };
+                }
 
                 // Enough space to store two code points
                 byte* buffer = stackalloc byte[8];
@@ -459,7 +450,6 @@ internal class EntityEditor
                                     span[1] = 0;
                                     data->BufTextLen = 1;
                                     data->BufDirty = 1;
-                                    return 0;
                                 }
 
                                 return 0;
@@ -475,17 +465,14 @@ internal class EntityEditor
                                 span[0] = 0;
                                 data->BufTextLen = 0;
                                 data->BufDirty = 1;
-                                return 0;
                             }
-
-                            // TODO: if we want to support Rune as a type, we "just" need to disable this if-check
-                            // Cut off everything after the first C# char (which is the first UTF-16 char of the Rune)
-                            if (bytesConsumed < span.Length)
+                            else if (bytesConsumed < span.Length)
                             {
+                                // TODO: if we want to support Rune as a type, we "just" need to disable this if-check
+                                // Cut off everything after the first C# char (which is the first UTF-16 char of the Rune)
                                 span[bytesConsumed] = 0;
                                 data->BufTextLen = bytesConsumed;
                                 data->BufDirty = 1;
-                                return 0;
                             }
 
                             return 0;
@@ -582,38 +569,27 @@ internal class EntityEditor
 
     private static ValueUpdate ShowEnumEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
     {
+        static string EnumValueLabel(Type type, object? enumValue)
+        {
+            string enumValueName = enumValue?.ToString() ?? "<null>";
+
+            FieldInfo? enumValueInfo = type.GetField(enumValueName);
+            if (enumValueInfo != null && Attribute.GetCustomAttribute(enumValueInfo, typeof(LabelAttribute)) is LabelAttribute enumValueLabelAttribute)
+            {
+                return enumValueLabelAttribute.Label ?? enumValueName;
+            }
+
+            return enumValueName.ToPrettyName();
+        }
+
         string fieldId = StartNewProperty(fieldName, attributes);
 
         ValueUpdate newValue = new Unchanged();
-        if (ImGui.BeginCombo(fieldId, reference?.ToString()))
+        if (ImGui.BeginCombo(fieldId, EnumValueLabel(fieldType, reference)))
         {
             foreach (object enumValue in Enum.GetValues(fieldType))
             {
-                string enumValueName = enumValue.ToString();
-
-                FieldInfo? fieldInfo = fieldType.GetField(enumValueName);
-
-                string enumValueLabel;
-
-                if (fieldInfo != null)
-                {
-                    LabelAttribute label = (LabelAttribute)Attribute.GetCustomAttribute(fieldInfo, typeof(LabelAttribute));
-
-                    if (label != null)
-                    {
-                        enumValueLabel = label.Label ?? enumValueName;
-                    }
-                    else
-                    {
-                        enumValueLabel = enumValueName.ToPrettyName();
-                    }
-                }
-                else
-                {
-                    enumValueLabel = enumValueName.ToPrettyName();
-                }
-
-                if (ImGui.Selectable(enumValueLabel, enumValue == reference))
+                if (ImGui.Selectable(EnumValueLabel(fieldType, enumValue), enumValue == reference))
                 {
                     newValue = new Changed(enumValue);
                 }
@@ -633,7 +609,7 @@ internal class EntityEditor
         
         ImGui.BeginDisabled(readonlyAttribute != null);
 
-        ValueUpdate newValue = new Unchanged();
+        ValueUpdate newValue;
 
         BeginNewRow();
 
@@ -1246,7 +1222,7 @@ internal class EntityEditor
         if (!ShowFieldInEditor(field))
             return false;
         
-        object value = field.GetValue(reference);
+        object? value = field.GetValue(reference);
 
         IEnumerable<Attribute> attributes = field.GetCustomAttributes();
 
@@ -1407,10 +1383,10 @@ internal class EntityEditor
 
     private static void ShowButton(MethodInfo method, object? reference)
     {
-        if (!ShowButtonInEditor(method))
+        ShowButtonAttribute? showButton = method.GetCustomAttribute<ShowButtonAttribute>();
+
+        if (!ShowButtonInEditor(showButton))
             return;
-        
-        var showButton = method.GetCustomAttribute<ShowButtonAttribute>();
 
         BeginNewRow();
 
@@ -1632,7 +1608,7 @@ internal class EntityEditor
                             // Make sure the index is still correct
                             if (payload.Element < myList!.Count)
                             {
-                                object item = myList[payload.Element];
+                                object? item = myList[payload.Element];
 
                                 myList.RemoveAt(payload.Element);
 
@@ -1664,7 +1640,7 @@ internal class EntityEditor
             {
                 ImGui.PushID(id);
 
-                object element = myList[i];
+                object? element = myList[i];
 
                 BeginNewRow();
 
@@ -1701,7 +1677,7 @@ internal class EntityEditor
                     ImGui.EndPopup();
                 }
 
-                StartNewProperty_NewRow = false;
+                StartNewPropertyNewRow = false;
                 ValueUpdate newValue = ShowFieldEditor(element, element?.GetType() ?? elementType, $"Element {i}");
 
                 // TODO: what is happening here?
