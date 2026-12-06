@@ -5,46 +5,40 @@ using GlitchyEngine.Math;
 using GlitchyEngine.Math.Attributes;
 using GlitchyEngine.Serialization;
 using ImGuiNET;
-using Microsoft.VisualBasic.FileIO;
 using System;
 using System.Buffers;
 using System.Collections;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.Unicode;
 using Component = GlitchyEngine.Core.Component;
 
 namespace GlitchyEngine.Editor;
 
-class DidNotChange
-{
-}
+public record struct Unchanged(bool EditEnded = false);
+public record struct Changed(Object? NewValue, bool EditEnded = true, bool Handled = false);
 
-class Changed
+public union ValueUpdate(Unchanged, Changed)
 {
-    public Object? NewValue;
-    public bool Handled;
-    public bool EditEnded;
-
-    public Changed(Object? newValue)
+    public ValueUpdate WithEditEnded(bool editEnded)
     {
-        NewValue = newValue;
+        return Value switch
+        {
+            Unchanged => new Unchanged(editEnded),
+            Changed c => c with {EditEnded =  editEnded},
+            _ => throw new ArgumentOutOfRangeException()
+        };
     }
 }
 
 internal class EntityEditor
 {
-    public static readonly DidNotChange DidNotChange = new DidNotChange();
-    
-    private delegate object? ShowCustomEditorMethod(object? reference, Type fieldType, string fieldName);
+    private delegate ValueUpdate ShowCustomEditorMethod(object? reference, Type fieldType, string fieldName);
 
     private static Dictionary<Type, ShowCustomEditorMethod> _customEditors = new();
 
@@ -117,14 +111,17 @@ internal class EntityEditor
         return $"##{propertyName}";
     }
 
-    private static bool TryShowCustomEditor(object? reference, Type fieldType, string fieldName, out object? editedValue)
+    private static bool TryShowCustomEditor(object? reference, Type fieldType, string fieldName, out ValueUpdate editedValue)
     {
-        editedValue = DidNotChange;
+        // TODO
+
+        editedValue = new Unchanged();
 
         try
         {
             // Try to match the concrete type first (e.g. Foo -> Foo and Foo<Bar> -> List<Bar>)
             // Note: Foo<Bar> wont match a serializer for Foo<>
+
             if (_customEditors.TryGetValue(fieldType, out ShowCustomEditorMethod customEditorMethod))
             {
                 editedValue = customEditorMethod(reference, fieldType, fieldName);
@@ -197,12 +194,12 @@ internal class EntityEditor
         return (T?)attributes?.FirstOrDefault(a => a is T);
     }
 
-    private static object ShowDecimalEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowDecimalEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
     {
         if (reference is not decimal value)
-            return DidNotChange;
+            return new Unchanged();
 
-        object newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
 
         string stringValue = value.ToString(CultureInfo.InvariantCulture);
 
@@ -213,39 +210,31 @@ internal class EntityEditor
         ImGui.PushID("Decimal");
         
         string fieldId = StartNewProperty(fieldName, attributes);
-
+        
         if (ImGui.InputText(fieldId, bytes, (uint)bytes.Length, ImGuiInputTextFlags.CharsDecimal))
         {
             string text = Encoding.UTF8.GetString(bytes);
 
             if (decimal.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal newDecimalValue))
             {
-                newValue = newDecimalValue;
+                newValue = new Changed(newDecimalValue, false, false);
             }
         }
 
         ImGui.PopID();
 
-        if (newValue != DidNotChange)
-        {
-            newValue = new Changed(newValue) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
-        }
-        else if (ImGui.IsItemDeactivatedAfterEdit())
-        {
-            // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-            newValue = new Changed(value) { EditEnded = true };
-        }
+        newValue = newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
 
         return newValue;
     }
 
-    private static object ShowPrimitiveEditor(object reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowPrimitiveEditor(object reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
     {
         Debug.Assert(reference != null);
 
         string fieldId = StartNewProperty(fieldName, attributes);
 
-        object newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
 
         unsafe void DragScalar<T>(ImGuiDataType dataType) where T : unmanaged
         {
@@ -333,33 +322,25 @@ internal class EntityEditor
             {
                 if (ImGui.SliderScalar(fieldId, dataType, (IntPtr)(&value), (IntPtr)(&min), (IntPtr)(&max), format, flags: ImGuiSliderFlags.AlwaysClamp))
                 {
-                    newValue = value;
+                    newValue = new Changed(value);
                 }
             }
             else
             {
                 if (ImGui.DragScalar(fieldId, dataType, (IntPtr)(&value), dragSpeed, (IntPtr)(&min), (IntPtr)(&max), format, flags: ImGuiSliderFlags.AlwaysClamp))
                 {
-                    newValue = value;
+                    newValue = new Changed(value);
                 }
             }
 
-            if (newValue != DidNotChange)
-            {
-                newValue = new Changed(newValue) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
-            }
-            else if (ImGui.IsItemDeactivatedAfterEdit())
-            {
-                // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-                newValue = new Changed(value) { EditEnded = true };
-            }
+            newValue = newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
         }
 
         if (fieldType == typeof(bool))
         {
             bool value = (bool)reference!;
             if (ImGui.Checkbox(fieldId, ref value))
-                newValue = value;
+                newValue = new Changed(value);
         }
         else if (fieldType == typeof(char))
         {
@@ -558,17 +539,12 @@ internal class EntityEditor
                         decodedChar = value[0];
                     }
 
-                    // When entering a char using \u... the textbox always return true (because char obviously stores the actual char)
-                    // So we check against the old value
                     if (decodedChar != (char)reference)
                     {
-                        newValue = new Changed(decodedChar) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
+                        newValue = new Changed(decodedChar);
                     }
-                    else if (ImGui.IsItemDeactivatedAfterEdit())
-                    {
-                        // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-                        newValue = new Changed(decodedChar) { EditEnded = true };
-                    }
+
+                    newValue = newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
                 }
 
                 // Show the char as hex code
@@ -604,11 +580,11 @@ internal class EntityEditor
         return newValue;
     }
 
-    private static object ShowEnumEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowEnumEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
     {
         string fieldId = StartNewProperty(fieldName, attributes);
 
-        object newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
         if (ImGui.BeginCombo(fieldId, reference?.ToString()))
         {
             foreach (object enumValue in Enum.GetValues(fieldType))
@@ -639,7 +615,7 @@ internal class EntityEditor
 
                 if (ImGui.Selectable(enumValueLabel, enumValue == reference))
                 {
-                    newValue = enumValue;
+                    newValue = new Changed(enumValue);
                 }
             }
 
@@ -649,7 +625,7 @@ internal class EntityEditor
         return newValue;
     }
 
-    public static object? ShowFieldEditor(object? reference, Type fieldType, string fieldName, string? prettyFieldName = null, IEnumerable<Attribute>? attributes = null)
+    public static ValueUpdate ShowFieldEditor(object? reference, Type fieldType, string fieldName, string? prettyFieldName = null, IEnumerable<Attribute>? attributes = null)
     {
         prettyFieldName ??= fieldName;
 
@@ -657,7 +633,7 @@ internal class EntityEditor
         
         ImGui.BeginDisabled(readonlyAttribute != null);
 
-        object? newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
 
         BeginNewRow();
 
@@ -697,14 +673,10 @@ internal class EntityEditor
                         ImGuiColorEditFlags.DisplayHSV | ImGuiColorEditFlags.InputHSV | ImGuiColorEditFlags.Float))
                 {
                     value.H *= 360.0f;
-                    newValue = value;
+                    newValue = new Changed(value);
                 }
 
-                if (newValue != DidNotChange || ImGui.IsItemDeactivatedAfterEdit())
-                {
-                    // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-                    newValue = new Changed(newValue != DidNotChange ? newValue : value) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
-                }
+                newValue = newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
             }
             else if (fieldType == typeof(ColorRGB))
             {
@@ -712,13 +684,9 @@ internal class EntityEditor
 
                 ColorRGB value = (ColorRGB)reference!;
                 if (ImGui.ColorEdit3(fieldId, ref Unsafe.As<ColorRGB, Vector3>(ref value), ImGuiColorEditFlags.Float))
-                    newValue = value;
+                    newValue = new Changed(value);
 
-                if (newValue != DidNotChange || ImGui.IsItemDeactivatedAfterEdit())
-                {
-                    // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-                    newValue = new Changed(newValue != DidNotChange ? newValue : value) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
-                }
+                newValue = newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
             }
             else if (fieldType == typeof(ColorRGBA))
             {
@@ -726,13 +694,9 @@ internal class EntityEditor
 
                 ColorRGBA value = (ColorRGBA)reference!;
                 if (ImGui.ColorEdit4(fieldId, ref Unsafe.As<ColorRGBA, Vector4>(ref value), ImGuiColorEditFlags.Float))
-                    newValue = value;
+                    newValue = new Changed(value);
 
-                if (newValue != DidNotChange || ImGui.IsItemDeactivatedAfterEdit())
-                {
-                    // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-                    newValue = new Changed(newValue != DidNotChange ? newValue : value) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
-                }
+                newValue = newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
             }
             else if (fieldType == typeof(Color))
             {
@@ -741,13 +705,9 @@ internal class EntityEditor
                 Color value = (Color)reference!;
                 ColorRGBA color = (ColorRGBA)value;
                 if (ImGui.ColorEdit4(fieldId, ref Unsafe.As<ColorRGBA, Vector4>(ref color)))
-                    newValue = (Color)color;
+                    newValue = new Changed(value);
 
-                if (newValue != DidNotChange || ImGui.IsItemDeactivatedAfterEdit())
-                {
-                    // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-                    newValue = new Changed(newValue != DidNotChange ? newValue : value) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
-                }
+                newValue = newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
             }
             else if (fieldType.TryGetCustomAttribute(out VectorAttribute vectorAttribute))
             {
@@ -784,9 +744,9 @@ internal class EntityEditor
         return newValue;
     }
 
-    private static object ShowVectorEditor(object? reference, Type fieldType, string fieldName, VectorAttribute vectorAttribute, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowVectorEditor(object? reference, Type fieldType, string fieldName, VectorAttribute vectorAttribute, IEnumerable<Attribute>? attributes)
     {
-        object newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
         
         string fieldId = StartNewProperty(fieldName, attributes);
 
@@ -796,19 +756,19 @@ internal class EntityEditor
             {
                 bool2 value = (bool2)reference!;
                 if (ImGuiExtension.Checkbox2(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 3)
             {
                 bool3 value = (bool3)reference!;
                 if (ImGuiExtension.Checkbox3(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 4)
             {
                 bool4 value = (bool4)reference!;
                 if (ImGuiExtension.Checkbox4(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
 
             // Make sure to exit early for bools, because they aren't "draggable" and thus their events shouldn't merge
@@ -820,19 +780,19 @@ internal class EntityEditor
             {
                 int2 value = (int2)reference!;
                 if (ImGui.DragInt2(fieldId, ref value.X))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 3)
             {
                 int3 value = (int3)reference!;
                 if (ImGui.DragInt3(fieldId, ref value.X))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 4)
             {
                 int4 value = (int4)reference!;
                 if (ImGui.DragInt4(fieldId, ref value.X))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
         }
         else if (vectorAttribute.Type == typeof(uint))
@@ -841,19 +801,19 @@ internal class EntityEditor
             {
                 uint2 value = (uint2)reference!;
                 if (ImGuiExtension.DragUInt2(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 3)
             {
                 uint3 value = (uint3)reference!;
                 if (ImGuiExtension.DragUInt3(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 4)
             {
                 uint4 value = (uint4)reference!;
                 if (ImGuiExtension.DragUInt4(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
         }
         else if (vectorAttribute.Type == typeof(float))
@@ -862,19 +822,19 @@ internal class EntityEditor
             {
                 float2 value = (float2)reference!;
                 if (ImGui.DragFloat2(fieldId, ref Unsafe.As<float2, Vector2>(ref value)))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 3)
             {
                 float3 value = (float3)reference!;
                 if (ImGui.DragFloat3(fieldId, ref Unsafe.As<float3, Vector3>(ref value)))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 4)
             {
                 float4 value = (float4)reference!;
                 if (ImGui.DragFloat4(fieldId, ref Unsafe.As<float4, Vector4>(ref value)))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
         }
         else if (vectorAttribute.Type == typeof(double))
@@ -883,40 +843,32 @@ internal class EntityEditor
             {
                 double2 value = (double2)reference!;
                 if (ImGuiExtension.DragDouble2(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 3)
             {
                 double3 value = (double3)reference!;
                 if (ImGuiExtension.DragDouble3(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
             else if (vectorAttribute.ComponentCount == 4)
             {
                 double4 value = (double4)reference!;
                 if (ImGuiExtension.DragDouble4(fieldId, ref value))
-                    newValue = value;
+                    newValue = new Changed(value);
             }
         }
 
-        if (newValue != DidNotChange)
-        {
-            newValue = new Changed(newValue) {EditEnded = ImGui.IsItemDeactivatedAfterEdit()};
-        }
-        else if (ImGui.IsItemDeactivatedAfterEdit())
-        {
-            // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-            newValue = new Changed(reference) { EditEnded = true };
-        }
+        newValue = newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
 
         return newValue;
     }
 
-    private static object? ShowObjectEditor(object? reference, Type fieldType, string fieldName, string prettyFieldName, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowObjectEditor(object? reference, Type fieldType, string fieldName, string prettyFieldName, IEnumerable<Attribute>? attributes)
     {
         _scopeStack.PushScope(fieldName);
 
-        object? newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
         
         //ReadonlyAttribute? readonlyAttribute = GetAttribute<ReadonlyAttribute>(attributes);
         
@@ -942,14 +894,14 @@ internal class EntityEditor
 
                 if (selectedType != null)
                 {
-                    newValue = ActivatorExtension.CreateInstanceSafe(selectedType);
+                    newValue = new Changed(ActivatorExtension.CreateInstanceSafe(selectedType));
                 }
             }
             else
             {
                 if (ImGui.SmallButton("Remove"))
                 {
-                    newValue = null;
+                    newValue = new Changed(null);
                 }
             }
         }
@@ -1011,9 +963,9 @@ internal class EntityEditor
         return selectedType;
     }
 
-    private static object? ShowComponentDropTarget(string fieldName, Type fieldType, object? currentValue, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowComponentDropTarget(string fieldName, Type fieldType, object? currentValue, IEnumerable<Attribute>? attributes)
     {
-        object? newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
         
         string fieldId = StartNewProperty(fieldName, attributes);
 
@@ -1068,7 +1020,7 @@ internal class EntityEditor
 
                         try
                         {
-                            newValue = draggedEntity.GetComponent(fieldType);
+                            newValue = new Changed(draggedEntity.GetComponent(fieldType));
                         }
                         catch (Exception e)
                         {
@@ -1084,9 +1036,9 @@ internal class EntityEditor
         return newValue;
     }
 
-    private static object? ShowAssetDropTarget(string fieldName, Type fieldType, object? currentValue, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowAssetDropTarget(string fieldName, Type fieldType, object? currentValue, IEnumerable<Attribute>? attributes)
     {
-        object? newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
 
         string fieldId = StartNewProperty(fieldName, attributes);
 
@@ -1098,13 +1050,13 @@ internal class EntityEditor
         {
             if (uuid == UUID.Zero)
             {
-                newValue = null;
+                newValue = new Changed(null);
             }
             else
             {
                 try
                 {
-                    newValue = ActivatorExtension.CreateEngineObject(fieldType, uuid);
+                    newValue = new Changed(ActivatorExtension.CreateEngineObject(fieldType, uuid));
                 }
                 catch (Exception e)
                 {
@@ -1116,9 +1068,9 @@ internal class EntityEditor
         return newValue;
     }
 
-    private static object? ShowEntityDropTarget(string fieldName, Type fieldType, object? currentValue, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowEntityDropTarget(string fieldName, Type fieldType, object? currentValue, IEnumerable<Attribute>? attributes)
     {
-        object? newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
         
         string fieldId = StartNewProperty(fieldName, attributes);
 
@@ -1181,11 +1133,11 @@ internal class EntityEditor
                         
                         if (fieldType == typeof(Entity))
                         {
-                            newValue = new Entity(droppedId);
+                            newValue = new Changed(new Entity(droppedId));
                         }
                         else
                         {
-                            newValue = Entity.GetScriptReference(droppedId, typeof(Entity));
+                            newValue = new Changed(Entity.GetScriptReference(droppedId, typeof(Entity)));
                         }
                     }
                 }
@@ -1206,11 +1158,11 @@ internal class EntityEditor
         return newValue;
     }
 
-    private static object ShowStringEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
+    private static ValueUpdate ShowStringEditor(object? reference, Type fieldType, string fieldName, IEnumerable<Attribute>? attributes)
     {
         string fieldId = StartNewProperty(fieldName, attributes);
 
-        object newValue = DidNotChange;
+        ValueUpdate newValue = new Unchanged();
 
         TextFieldAttribute? textField = GetAttribute<TextFieldAttribute>(attributes);
 
@@ -1219,26 +1171,15 @@ internal class EntityEditor
         if (textField?.Multiline == true)
         {
             if (ImGui.InputTextMultiline(fieldId, ref value, 1000, new Vector2(-1.0f, ImGui.GetTextLineHeight() * textField.TextFieldLines)))
-                newValue = value;
+                newValue = new Changed(value);
         }
         else
         {
             if (ImGui.InputText(fieldId, ref value, 1000))
-                newValue = value;
+                newValue = new Changed(value);
         }
 
-        if (newValue != DidNotChange)
-        {
-            // We always send an "annotated" Value so we can know if it is a change that can be merged
-            newValue = new Changed(newValue) { EditEnded = ImGui.IsItemDeactivatedAfterEdit() };
-        }
-        else if (ImGui.IsItemDeactivatedAfterEdit())
-        {
-            // TODO: This could be done without sending a fake "changed" value if we used unions (or didn't use a reference check for DidNotChange).
-            newValue = new Changed(value) { EditEnded = true };
-        }
-
-        return newValue;
+        return newValue.WithEditEnded(ImGui.IsItemDeactivatedAfterEdit());
     }
 
     private static StructScopeStack _scopeStack = new();
@@ -1322,32 +1263,32 @@ internal class EntityEditor
             prettyName = field.Name.ToPrettyName();
         }
 
-        object? newValue = ShowFieldEditor(value, value?.GetType() ?? field.FieldType, field.Name, prettyName, attributes);
+        ValueUpdate newValue = ShowFieldEditor(value, value?.GetType() ?? field.FieldType, field.Name, prettyName, attributes);
 
-        if (newValue is Changed changedValue)
+        switch (newValue)
         {
-            if (!changedValue.Handled)
-            {
-                CreateUndoCommand(field, value, changedValue.NewValue, true);
+            case Changed changedValue:
+                if (!changedValue.Handled)
+                {
+                    CreateUndoCommand(field, value, changedValue.NewValue, true);
 
-                if (changedValue.EditEnded)
+                    if (changedValue.EditEnded)
+                    {
+                        _lastEngineSerializedObjectId = UUID.Zero;
+                        _lastEngineSerializedObjectPtr = IntPtr.Zero;
+                    }
+                }
+                field.SetValue(reference, changedValue.NewValue);
+                return true;
+            case Unchanged unchangedValue:
+                if (unchangedValue.EditEnded)
                 {
                     _lastEngineSerializedObjectId = UUID.Zero;
                     _lastEngineSerializedObjectPtr = IntPtr.Zero;
                 }
-            }
-            field.SetValue(reference, changedValue.NewValue);
-            return true;
+                return false;
         }
-        else if (newValue != DidNotChange)
-        {
-            CreateUndoCommand(field, value, newValue, false);
-            field.SetValue(reference, newValue);
-            _lastEngineSerializedObjectId = UUID.Zero;
-            _lastEngineSerializedObjectPtr = IntPtr.Zero;
-            return true;
-        }
-        
+
         return false;
     }
 
@@ -1500,20 +1441,20 @@ internal class EntityEditor
         public int Element;
     }
 
-    private static object? ShowListEditor(Type fieldType, object? fieldValue, string fieldName)
+    private static ValueUpdate ShowListEditor(Type fieldType, object? fieldValue, string fieldName)
     {
         Type elementType = fieldType.GenericTypeArguments[0];
 
-        void AddElement(IList? list, out object? newList)
+        void AddElement(IList? list, out ValueUpdate newList)
         {
-            newList = DidNotChange;
+            newList = new Unchanged();
 
             if (list == null)
             {
-                newList = Activator.CreateInstance(fieldType);
-                list = newList as IList;
-
+                list = Activator.CreateInstance(fieldType) as IList;
                 Debug.Assert(list != null);
+
+                newList = new Changed(list);
             }
             
             try
@@ -1525,30 +1466,34 @@ internal class EntityEditor
             {
                 Log.Error($"Failed to add new element to list: {ex}");
             }
+
+            // TODO: Somehow create undo commands
         }
 
-        void RemoveElement(IList? list, out object? newList)
+        void RemoveElement(IList? list, out ValueUpdate newList)
         {
-            newList = DidNotChange;
+            newList = new Unchanged();
 
             if (list == null)
                 return;
 
             if (list.Count == 0)
             {
-                newList = null;
+                newList = new Changed(null);
             }
             else
             {
                 list.RemoveAt(list.Count - 1);
             }
+
+            // TODO: Somehow create undo commands
         }
 
         return ShowGenericListEditor(fieldType, elementType, (IEnumerable?)fieldValue, fieldName, 
             AddElement, RemoveElement);
     }
 
-    private static object? ShowArrayEditor(Type fieldType, object? fieldValue, string fieldName)
+    private static ValueUpdate ShowArrayEditor(Type fieldType, object? fieldValue, string fieldName)
     {
         Debug.Assert(fieldType.IsArray);
 
@@ -1563,15 +1508,16 @@ internal class EntityEditor
             throw new NotImplementedException("Multidimensional arrays are not yet supported.");
         }
 
-        void AddElement(IList? list, out object? newList)
+        void AddElement(IList? list, out ValueUpdate newList)
         {
-            newList = DidNotChange;
+            newList = new Unchanged();
 
             int newIndex = 0;
 
             if (list == null)
             {
-                newList = Array.CreateInstance(elementType, 1);
+                list = Array.CreateInstance(elementType, 1);
+                newList = new Changed(list);
             }
             else
             {
@@ -1580,43 +1526,48 @@ internal class EntityEditor
                 Array newArray = Array.CreateInstance(elementType, list.Count + 1);
                 Array.Copy((Array)list, newArray, list.Count);
 
-                newList = newArray;
+                list = newArray;
+                newList = new Changed(newArray);
             }
             
             object? newElement = ActivatorExtension.CreateDefaultValue(elementType!);
-            ((IList)newList)[newIndex] = newElement;
+            list[newIndex] = newElement;
+
+            // TODO: Somehow create undo commands
         }
 
-        void RemoveElement(IList? list, out object? newList)
+        void RemoveElement(IList? list, out ValueUpdate newList)
         {
-            newList = DidNotChange;
+            newList = new Unchanged();
 
             if (list == null)
                 return;
 
             if (list.Count == 0)
             {
-                newList = null;
+                newList = new Changed(null);
             }
             else
             {
                 Array newArray = Array.CreateInstance(elementType, list.Count - 1);
                 Array.Copy((Array)list, newArray, newArray.Length);
 
-                newList = newArray;
+                newList = new Changed(newArray);
             }
+
+            // TODO: Somehow create undo commands
         }
 
         return ShowGenericListEditor(fieldType, elementType!, (IEnumerable?)fieldValue, fieldName, 
             AddElement, RemoveElement);
     }
 
-    public delegate void ModifyList(IList? currentList, out object? oldList);
+    public delegate void ModifyList(IList? currentList, out ValueUpdate oldList);
 
-    private static object? ShowGenericListEditor(Type listType, Type elementType, IEnumerable? list, string fieldName, 
+    private static ValueUpdate ShowGenericListEditor(Type listType, Type elementType, IEnumerable? list, string fieldName,
         ModifyList addElement, ModifyList removeElement)
     {
-        object? newList = DidNotChange;
+        ValueUpdate newList = new Unchanged();
         IList? myList = list as IList;
 
         ImGui.BeginDisabled(myList == null);
@@ -1751,10 +1702,11 @@ internal class EntityEditor
                 }
 
                 StartNewProperty_NewRow = false;
-                object? newValue = ShowFieldEditor(element, element?.GetType() ?? elementType, $"Element {i}");
+                ValueUpdate newValue = ShowFieldEditor(element, element?.GetType() ?? elementType, $"Element {i}");
 
+                // TODO: what is happening here?
                 // Don't apply changes, when the order changed
-                if (newValue != DidNotChange && !orderChanged)
+                if (newValue is Changed && !orderChanged)
                 {
                     myList[i] = newValue;
                 }

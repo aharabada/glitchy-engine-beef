@@ -16,9 +16,9 @@ public class DictionaryEditor
     private static DictionaryEntry _newDictionaryValue = new();
     private static object? _keyLastCreated = null;
 
-    public static object? ShowEditor(object? reference, Type fieldType, string fieldName)
+    public static ValueUpdate ShowEditor(object? reference, Type fieldType, string fieldName)
     {
-        object? newDictionary = EntityEditor.DidNotChange;
+        ValueUpdate newDictionary = new Unchanged();
         IDictionary? dictionary = reference as IDictionary;
         
         Type keyType = fieldType.GetGenericArguments()[0];
@@ -51,8 +51,8 @@ public class DictionaryEditor
         {
             if (dictionary == null)
             {
-                newDictionary = Activator.CreateInstance(fieldType);
-                dictionary = newDictionary as IDictionary;
+                dictionary = Activator.CreateInstance(fieldType) as IDictionary;
+                newDictionary = new Changed(dictionary);
 
                 Debug.Assert(dictionary != null);
             }
@@ -73,7 +73,8 @@ public class DictionaryEditor
         {
             if (dictionary != null)
             {
-                newDictionary = null;
+                dictionary = null;
+                newDictionary = new Changed(dictionary);
             }
         }
 
@@ -82,7 +83,7 @@ public class DictionaryEditor
         ImGui.EndDisabled();
 
         
-        if (listOpen)
+        if (listOpen && dictionary != null)
         {
             Debug.Assert(dictionary != null, "Opened tree node even though it should have been a leaf!");
 
@@ -122,20 +123,20 @@ public class DictionaryEditor
                 {
                     //ImGui.SameLine();
 
-                    object? newKey = EntityEditor.ShowFieldEditor(entry.Key, entry.Key?.GetType() ?? keyType, "Key");
+                    ValueUpdate newKey = EntityEditor.ShowFieldEditor(entry.Key, entry.Key?.GetType() ?? keyType, "Key");
 
-                    if (newKey != EntityEditor.DidNotChange && newKey != null)
+                    if (newKey is Changed changedKey && changedKey.NewValue != null)
                     {
                         keysToDelete.Add(entry.Key!);
-                        newEntries.Add(new DictionaryEntry(newKey, entry.Value));
+                        newEntries.Add(new DictionaryEntry(changedKey.NewValue, entry.Value));
                     }
 
-                    object? newValue = EntityEditor.ShowFieldEditor(entry.Value, entry.Value?.GetType() ?? valueType, "Value");
+                    ValueUpdate newValue = EntityEditor.ShowFieldEditor(entry.Value, entry.Value?.GetType() ?? valueType, "Value");
 
-                    if (newValue != EntityEditor.DidNotChange)
+                    if (newValue is Changed changedValue)
                     {
                         keysToDelete.Add(entry.Key!);
-                        newEntries.Add(new DictionaryEntry(entry.Key!, newValue));
+                        newEntries.Add(new DictionaryEntry(entry.Key!, changedValue.NewValue));
                     }
 
                     ImGui.TreePop();
@@ -168,21 +169,21 @@ public class DictionaryEditor
 
                 if (isEntryOpen)
                 {
-                    object? newKey = EntityEditor.ShowFieldEditor(_newDictionaryValue.Key, keyType, "Key");
+                    ValueUpdate newKey = EntityEditor.ShowFieldEditor(_newDictionaryValue.Key, keyType, "Key");
 
-                    if (newKey != EntityEditor.DidNotChange && newKey != null)
+                    if (newKey is Changed changedKey && changedKey.NewValue != null)
                     {
                         newEntries.Add(new DictionaryEntry(newKey, _newDictionaryValue.Value));
                         _dictionaryForNewValue = null;
                         _newDictionaryValue = new();
-                        _keyLastCreated = newKey;
+                        _keyLastCreated = changedKey.NewValue;
                     }
 
-                    object? newValue = EntityEditor.ShowFieldEditor(_newDictionaryValue.Value, _newDictionaryValue.Value?.GetType() ?? valueType, "Value");
+                    ValueUpdate newValue = EntityEditor.ShowFieldEditor(_newDictionaryValue.Value, _newDictionaryValue.Value?.GetType() ?? valueType, "Value");
 
-                    if (newValue != EntityEditor.DidNotChange)
+                    if (newValue is Changed changedValue)
                     {
-                        _newDictionaryValue.Value = newValue;
+                        _newDictionaryValue.Value = changedValue.NewValue;
                     }
 
                     ImGui.TreePop();
